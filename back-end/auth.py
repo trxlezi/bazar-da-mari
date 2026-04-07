@@ -1,39 +1,62 @@
-from flask import jsonify, request
-import jwt
 import datetime
 from functools import wraps
-from config import Config
 
-USUARIO = {'username': 'admin', 'password': 'adminpassword'}
+import jwt
+from flask import Blueprint, current_app, jsonify, request
+from werkzeug.security import check_password_hash
 
-def token_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        token = request.headers.get('Authorization')
+from database import db_session
 
-        if not token:
-            return jsonify({'error': 'Token ausente!'}), 401
 
+auth_bp = Blueprint("auth", __name__)
+
+
+def create_access_token(username):
+    return jwt.encode(
+        {
+            "user": username,
+            "exp": datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=24),
+        },
+        current_app.config["SECRET_KEY"],
+        algorithm="HS256",
+    )
+
+
+def token_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return jsonify({"error": "Token ausente"}), 401
+
+        token = header.split(" ", 1)[1]
         try:
-            data = jwt.decode(token.split()[1], Config.SECRET_KEY, algorithms=['HS256'])
-        except:
-            return jsonify({'error': 'Token inválido!'}), 401
+            jwt.decode(
+                token,
+                current_app.config["SECRET_KEY"],
+                algorithms=["HS256"],
+            )
+        except jwt.InvalidTokenError:
+            return jsonify({"error": "Token invalido"}), 401
 
-        return f(*args, **kwargs)
+        return view(*args, **kwargs)
 
-    return decorated
+    return wrapped
 
+
+@auth_bp.route("/auth/login", methods=["POST"])
 def login():
-    data = request.get_json()
-    username = data.get('username')
-    password = data.get('password')
+    payload = request.get_json(silent=True) or {}
+    username = (payload.get("username") or "").strip()
+    password = payload.get("password") or ""
 
-    if username == USUARIO['username'] and password == USUARIO['password']:
-        token = jwt.encode({
-            'user': username,
-            'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=24)
-        }, Config.SECRET_KEY, algorithm='HS256')
+    with db_session(current_app.config) as connection:
+        admin = connection.execute(
+            "SELECT username, password_hash FROM admins WHERE username = ?",
+            (username,),
+        ).fetchone()
 
-        return jsonify({'access_token': token}), 200
-    else:
-        return jsonify({'error': 'Credenciais inválidas'}), 401
+    if not admin or not check_password_hash(admin["password_hash"], password):
+        return jsonify({"error": "Credenciais invalidas"}), 401
+
+    return jsonify({"access_token": create_access_token(username)}), 200

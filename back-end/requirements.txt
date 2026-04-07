@@ -3,3 +3,4 @@ Flask-Cors
 Werkzeug
 SQLAlchemy
 PyJWT
+gunicorn
